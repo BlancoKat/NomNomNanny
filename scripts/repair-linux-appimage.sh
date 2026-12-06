@@ -301,6 +301,11 @@ repack() {
   esac
   local tool out
   tool=$(ensure_appimagetool "$arch")
+  # linuxdeploy and `unsquashfs` honor the caller's umask. GitHub-hosted
+  # runners use 0077, so the extracted AppDir is mode 0700. appimagetool
+  # (continuous, late 2026) refuses to pack that. The bits inside the
+  # squashfs must be readable by whoever launches the AppImage.
+  chmod -R a+rX "$appdir"
   out=$(mktemp "$workdir/repacked.XXXXXX.AppImage")
   ARCH=$arch APPIMAGE_EXTRACT_AND_RUN=1 \
     "$tool" --appimage-extract-and-run --no-appstream "$appdir" "$out"
