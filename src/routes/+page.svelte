@@ -8,6 +8,13 @@
   import ServingFields from '$lib/components/ServingFields.svelte';
   import { localDateString, rollDisplayedDay } from '$lib/localDate';
   import { openHistoryDay, selectToday } from '$lib/historyDay';
+  import { createLatestRequest } from '$lib/latestRequest';
+  import {
+    closedLookupDialog,
+    finishLookupClose,
+    openLookupDialog,
+    requestLookupClose,
+  } from '$lib/lookupDialog';
 
   /** Grow a textarea to its text so a long food name stays visible. */
   function fitFoodName(node: HTMLTextAreaElement) {
@@ -48,8 +55,10 @@
   let showCustomForm = $state(false);
   let custom = $state({ name: 'Greek yogurt', kcal: 100, protein: 10, fat: 2, carbs: 8, fiber: 0, amount: 100, unit: 'g', density: '' });
 
-  // Food search
-  let showFoodModal = $state(false);
+  // Food search. `hiding` stays mounted so the × click does not remove the form.
+  let foodDialog = $state(closedLookupDialog());
+  let foodDialogCloseTimer: ReturnType<typeof setTimeout> | undefined;
+  let foodSearchFocusTimer: ReturnType<typeof setTimeout> | undefined;
 
   // Custom foods
   interface CustomFood {
@@ -310,6 +319,17 @@
   async function deleteEntry(id: number) { await invoke('delete_entry_cmd', { id }); await loadAll(); }
 
   let searchTimeout: any;
+  const searchRequests = createLatestRequest();
+  const detailRequests = createLatestRequest();
+  // Plain counter, not state: bumping it must not re-render the amount form.
+  let previewEpoch = 0;
+
+  function cancelLookupWork() {
+    clearTimeout(searchTimeout);
+    searchRequests.invalidate();
+    detailRequests.invalidate();
+    previewEpoch += 1;
+  }
 
   async function performSearch(immediate = false) {
     const query = foodQuery.trim();
@@ -320,13 +340,17 @@
     }
     if (query.length < 2) return;
 
+    const request = searchRequests.start();
     isSearching = true;
     searchError = '';
 
     try {
       const key = apiKey.trim() || 'DEMO_KEY';
-      searchResults = await invoke('search_usda_foods_cmd', { query, apiKey: key });
+      const results: UsdaHit[] = await invoke('search_usda_foods_cmd', { query, apiKey: key });
+      if (!searchRequests.isCurrent(request)) return;
+      searchResults = results;
     } catch (e: any) {
+      if (!searchRequests.isCurrent(request)) return;
       searchResults = [];
       const msg = e?.message || String(e) || 'Unknown error';
       searchError = msg.includes('rate') || msg.includes('429') 
@@ -334,7 +358,7 @@
         : `Search failed: ${msg}`;
       console.error('USDA search error:', e);
     } finally {
-      isSearching = false;
+      if (searchRequests.isCurrent(request)) isSearching = false;
     }
   }
 
@@ -354,23 +378,27 @@
   let detailLoading = $state(false);
 
   async function selectFood(hit: UsdaHit) {
+    const request = detailRequests.start();
     detailLoading = true;
     searchError = '';
 
     try {
       const key = apiKey.trim() || 'DEMO_KEY';
-      selectedFood = await invoke('fetch_usda_food_details_cmd', { fdcId: hit.fdc_id, apiKey: key });
+      const food: CachedFood = await invoke('fetch_usda_food_details_cmd', { fdcId: hit.fdc_id, apiKey: key });
+      if (!detailRequests.isCurrent(request)) return;
+      selectedFood = food;
       selectedPortionIndex = 0; 
       portionMultiplier = 1;
       usdaAmount = 0;
       usdaUnit = 'g';
     } catch (e: any) {
+      if (!detailRequests.isCurrent(request)) return;
       const msg = e?.message || String(e) || 'Unknown error';
       searchError = `Failed to load food details: ${msg}`;
       console.error('selectFood error:', e);
       selectedFood = null;
     } finally {
-      detailLoading = false;
+      if (detailRequests.isCurrent(request)) detailLoading = false;
     }
   }
 
@@ -390,23 +418,31 @@
     const typedUnit = usdaUnit;
     const portionGrams = (p?.grams > 0 ? p.grams : 100) * portionMultiplier;
 
+    const epoch = previewEpoch;
     previewLoading = true;
     let cancelled = false;
+    const stillCurrent = () => !cancelled && epoch === previewEpoch;
     const gramsPromise = typedAmount > 0
       ? gramsFor(typedAmount, typedUnit, null)
       : Promise.resolve(portionGrams);
-    gramsPromise.then((g) => invoke('scale_nutrients_cmd', {
-      nutrients: food.nutrients_per_100g,
-      grams: g
-    }))
-      .then((res: any) => {
-        if (!cancelled) previewNutrients = res;
+    gramsPromise
+      .then((g) => {
+        if (!stillCurrent()) return;
+        return invoke('scale_nutrients_cmd', {
+          nutrients: food.nutrients_per_100g,
+          grams: g
+        }).then((res: any) => {
+          if (!stillCurrent()) return;
+          previewNutrients = res;
+        });
       })
       .catch(() => {
-        if (!cancelled) previewNutrients = null;
+        if (!stillCurrent()) return;
+        previewNutrients = null;
       })
       .finally(() => {
-        if (!cancelled) previewLoading = false;
+        if (!stillCurrent()) return;
+        previewLoading = false;
       });
     return () => {
       cancelled = true;
@@ -451,7 +487,7 @@
         }
       });
 
-      closeFoodModal();
+      dismissFoodModal();
       await loadAll();
     } catch (e: any) {
       searchError = `Failed to log food: ${e?.message || e}`;
@@ -461,18 +497,50 @@
     }
   }
 
-  function closeFoodModal() { 
-    showFoodModal = false; 
-    foodQuery = ''; 
-    searchResults = []; 
+  function resetLookupFields() {
+    cancelLookupWork();
+    foodQuery = '';
+    searchResults = [];
     searchError = '';
-    selectedFood = null; 
-    portionMultiplier = 1; 
+    selectedFood = null;
+    selectedPortionIndex = 0;
+    portionMultiplier = 1;
     usdaAmount = 0;
     usdaUnit = 'g';
     detailLoading = false;
+    isSearching = false;
+    logging = false;
+    previewNutrients = null;
+    previewLoading = false;
   }
-  function openFoodSearch() { showFoodModal = true; setTimeout(() => (document.getElementById('food-search-input') as HTMLInputElement)?.focus(), 60); }
+
+  function dismissFoodModal() {
+    const result = requestLookupClose(foodDialog);
+    if (!result.accepted) return;
+    // Hide in place. Leave the amount inputs mounted until a later turn.
+    cancelLookupWork();
+    foodDialog = result.dialog;
+    const generation = result.dialog.generation;
+    clearTimeout(foodDialogCloseTimer);
+    clearTimeout(foodSearchFocusTimer);
+    foodDialogCloseTimer = setTimeout(() => {
+      const finished = finishLookupClose(foodDialog, generation);
+      if (finished === foodDialog) return;
+      resetLookupFields();
+      foodDialog = finished;
+    }, 0);
+  }
+
+  function openFoodSearch() {
+    clearTimeout(foodDialogCloseTimer);
+    clearTimeout(foodSearchFocusTimer);
+    resetLookupFields();
+    foodDialog = openLookupDialog(foodDialog);
+    foodSearchFocusTimer = setTimeout(() => {
+      if (foodDialog.phase !== 'open') return;
+      (document.getElementById('food-search-input') as HTMLInputElement | null)?.focus();
+    }, 60);
+  }
 
   function changeDate(d: string) { currentDate = d; loadAll(); }
 
@@ -754,7 +822,12 @@
 </div>
 
 <!-- Food Search Modal -->
-<Modal bind:open={showFoodModal} onClose={closeFoodModal} title="Search USDA foods">
+<Modal
+  open={foodDialog.phase === 'open'}
+  keepMounted={foodDialog.phase === 'hiding'}
+  onClose={dismissFoodModal}
+  title="Search USDA foods"
+>
   <div>
     <input 
       id="food-search-input" 

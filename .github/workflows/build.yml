@@ -79,6 +79,16 @@ jobs:
           test -n "$deb"
           ./scripts/verify-linux-deb.sh --launch "$deb"
 
+      - name: upload Linux installers
+        if: matrix.platform == 'ubuntu-22.04'
+        uses: actions/upload-artifact@v4
+        with:
+          name: nomnom-nanny-linux
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/bundle/appimage/*.AppImage
+            src-tauri/target/release/bundle/deb/*.deb
+
       - name: publish GitHub release
         if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master')
         uses: tauri-apps/tauri-action@v0
