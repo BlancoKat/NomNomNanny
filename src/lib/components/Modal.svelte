@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { afterEvent } from '$lib/afterEvent';
+
   interface Props {
     open: boolean;
     onClose: () => void;
@@ -14,13 +16,18 @@
 
   let { open = $bindable(false), onClose, title, children, keepMounted = false }: Props = $props();
 
+  function requestClose() {
+    if (!open) return;
+    afterEvent(() => onClose());
+  }
+
   function handleBackdrop(e: MouseEvent) {
     if (!open) return;
-    if (e.target === e.currentTarget) onClose();
+    if (e.target === e.currentTarget) requestClose();
   }
 
   function handleKey(e: KeyboardEvent) {
-    if (e.key === 'Escape' && open) onClose();
+    if (e.key === 'Escape' && open) requestClose();
   }
 
   function stopPropagation(e: MouseEvent) {
@@ -43,7 +50,7 @@
       {#if title}
         <div class="px-6 pt-5 pb-4 border-b flex items-center justify-between">
           <div class="font-semibold text-lg">{title}</div>
-          <button onclick={onClose} class="text-slate-400 hover:text-slate-600 text-2xl leading-none pb-1">×</button>
+          <button type="button" onclick={requestClose} class="text-slate-400 hover:text-slate-600 text-2xl leading-none pb-1">×</button>
         </div>
       {/if}
       <div class="p-6">

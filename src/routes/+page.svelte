@@ -8,12 +8,16 @@
   import ServingFields from '$lib/components/ServingFields.svelte';
   import { localDateString, rollDisplayedDay } from '$lib/localDate';
   import { openHistoryDay, selectToday } from '$lib/historyDay';
+  import { afterEvent } from '$lib/afterEvent';
   import { createLatestRequest } from '$lib/latestRequest';
   import {
     closedLookupDialog,
     finishLookupClose,
     openLookupDialog,
+    requestAmountLog,
+    requestAmountLogFromKey,
     requestLookupClose,
+    type AmountLog,
   } from '$lib/lookupDialog';
 
   /** Grow a textarea to its text so a long food name stays visible. */
@@ -74,7 +78,8 @@
   }
 
   let customFoods = $state<CustomFood[]>([]);
-  let showMyFoodsModal = $state(false);
+  let myFoodsVisible = $state(false);
+  let myFoodsMounted = $state(false);
 
   // Logging from My Foods (amount, unit, optional nutrient override)
   let activeLogFoodId = $state<number | null>(null);
@@ -298,10 +303,22 @@
     }
   }
 
+  function requestLogWater() {
+    afterEvent(() => { void logWater(); });
+  }
+
   async function logWater() {
     if (waterOz <= 0) return;
     await invoke('log_intake_cmd', { input: { log_date: currentDate, description: 'Water', amount: waterOz, unit: 'fl oz', grams: null, calories_kcal: 0, protein_g: 0, fat_g: 0, carbs_g: 0, fiber_g: 0, fluid_oz: waterOz, meal: null, source: 'water' } });
     await loadAll();
+  }
+
+  function requestLogCustom() {
+    afterEvent(() => { void logCustomEntry(); });
+  }
+
+  function closeCustomForm() {
+    afterEvent(() => { showCustomForm = false; });
   }
 
   async function logCustomEntry() {
@@ -314,6 +331,10 @@
     } catch (e: any) {
       status = 'Error: ' + (e?.message || e);
     }
+  }
+
+  function requestDeleteEntry(id: number) {
+    afterEvent(() => { void deleteEntry(id); });
   }
 
   async function deleteEntry(id: number) { await invoke('delete_entry_cmd', { id }); await loadAll(); }
@@ -377,7 +398,11 @@
 
   let detailLoading = $state(false);
 
-  async function selectFood(hit: UsdaHit) {
+  function selectFood(hit: UsdaHit) {
+    afterEvent(() => { void loadFoodDetails(hit); });
+  }
+
+  async function loadFoodDetails(hit: UsdaHit) {
     const request = detailRequests.start();
     detailLoading = true;
     searchError = '';
@@ -450,9 +475,39 @@
   });
 
   let logging = $state(false);
+  // Plain flag, not state: claiming the click must not rewrite the log button.
+  let amountLogPending = false;
 
-  async function logSelectedFood() {
-    if (!selectedFood || logging) return;
+  function claimAmountLog(decision: { accepted: boolean }) {
+    if (!decision.accepted) return false;
+    amountLogPending = true;
+    const generation = foodDialog.generation;
+    afterEvent(() => { void runAmountLog(generation); });
+    return true;
+  }
+
+  function queueAmountLog() {
+    return claimAmountLog(requestAmountLog({ dialog: foodDialog, pending: amountLogPending }));
+  }
+
+  function onAmountKeydown(event: KeyboardEvent) {
+    const decision = requestAmountLogFromKey(
+      { dialog: foodDialog, pending: amountLogPending } satisfies AmountLog,
+      event.key,
+    );
+    if (!claimAmountLog(decision)) return;
+    event.preventDefault();
+  }
+
+  function logSelectedFood() {
+    queueAmountLog();
+  }
+
+  async function runAmountLog(generation: number) {
+    if (!selectedFood || foodDialog.phase !== 'open' || foodDialog.generation !== generation) {
+      if (foodDialog.generation === generation) amountLogPending = false;
+      return;
+    }
 
     logging = true;
 
@@ -487,9 +542,12 @@
         }
       });
 
+      if (foodDialog.generation !== generation || foodDialog.phase !== 'open') return;
       dismissFoodModal();
+      amountLogPending = false;
       await loadAll();
     } catch (e: any) {
+      amountLogPending = false;
       searchError = `Failed to log food: ${e?.message || e}`;
       console.error('logSelectedFood error:', e);
     } finally {
@@ -510,6 +568,7 @@
     detailLoading = false;
     isSearching = false;
     logging = false;
+    amountLogPending = false;
     previewNutrients = null;
     previewLoading = false;
   }
@@ -542,19 +601,61 @@
     }, 60);
   }
 
-  function changeDate(d: string) { currentDate = d; loadAll(); }
+  function applyDate(d: string) {
+    currentDate = d;
+    void loadAll();
+  }
+
+  function changeDate(d: string) {
+    afterEvent(() => applyDate(d));
+  }
 
   function showHistoryDay(logDate: string) {
-    const next = openHistoryDay(logDate);
-    activeTab = next.tab;
-    changeDate(next.date);
+    afterEvent(() => {
+      const next = openHistoryDay(logDate);
+      activeTab = next.tab;
+      applyDate(next.date);
+    });
   }
 
   function showToday() {
-    const next = selectToday(localDateString());
-    today = next.date;
-    activeTab = next.tab;
-    changeDate(next.date);
+    afterEvent(() => {
+      const next = selectToday(localDateString());
+      today = next.date;
+      activeTab = next.tab;
+      applyDate(next.date);
+    });
+  }
+
+  function showHistoryTab() {
+    afterEvent(() => { activeTab = 'history'; });
+  }
+
+  function showGoalsTab() {
+    afterEvent(() => { activeTab = 'goals'; });
+  }
+
+  function openMyFoods() {
+    myFoodsVisible = true;
+    myFoodsMounted = true;
+    afterEvent(() => { void loadCustomFoods(); });
+  }
+
+  function dismissMyFoods() {
+    if (!myFoodsVisible) return;
+    myFoodsVisible = false;
+    afterEvent(() => {
+      if (myFoodsVisible) return;
+      myFoodsMounted = false;
+    });
+  }
+
+  function requestDeleteCustomFood(id: number) {
+    afterEvent(() => { void deleteCustomFood(id); });
+  }
+
+  function closeFoodLogPanel() {
+    afterEvent(() => { activeLogFoodId = null; });
   }
 
   function syncClock(now = new Date()) {
@@ -620,8 +721,8 @@
 
     <nav class="px-3 py-4 text-sm">
       <button type="button" onclick={showToday} class="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl mb-1 {activeTab==='today' ? 'bg-emerald-50 text-emerald-700 font-medium' : 'hover:bg-slate-100 text-slate-600'}"><Calendar class="w-4 h-4"/> Today</button>
-      <button onclick={() => activeTab='history'} class="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl mb-1 {activeTab==='history' ? 'bg-emerald-50 text-emerald-700 font-medium' : 'hover:bg-slate-100 text-slate-600'}"><History class="w-4 h-4"/> History</button>
-      <button onclick={() => activeTab='goals'} class="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl {activeTab==='goals' ? 'bg-emerald-50 text-emerald-700 font-medium' : 'hover:bg-slate-100 text-slate-600'}"><Target class="w-4 h-4"/> Goals</button>
+      <button type="button" onclick={showHistoryTab} class="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl mb-1 {activeTab==='history' ? 'bg-emerald-50 text-emerald-700 font-medium' : 'hover:bg-slate-100 text-slate-600'}"><History class="w-4 h-4"/> History</button>
+      <button type="button" onclick={showGoalsTab} class="w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl {activeTab==='goals' ? 'bg-emerald-50 text-emerald-700 font-medium' : 'hover:bg-slate-100 text-slate-600'}"><Target class="w-4 h-4"/> Goals</button>
     </nav>
 
     <div class="mt-auto p-4 border-t text-[11px] text-slate-400">All data local • Press / for water</div>
@@ -658,12 +759,12 @@
               <Droplet class="w-4 h-4 text-sky-500"/>
               <input id="water-input" type="number" bind:value={waterOz} class="w-14 font-mono text-lg bg-transparent border-0 p-0"/>
               <span class="text-sm text-sky-600 pr-1">fl oz water</span>
-              <button onclick={logWater} class="px-5 py-2 bg-sky-500 hover:bg-sky-600 text-white text-sm font-medium rounded-2xl flex items-center gap-1"><Plus class="w-3.5 h-3.5"/>Log</button>
+              <button type="button" onclick={requestLogWater} class="px-5 py-2 bg-sky-500 hover:bg-sky-600 text-white text-sm font-medium rounded-2xl flex items-center gap-1"><Plus class="w-3.5 h-3.5"/>Log</button>
             </div>
 
             <button onclick={() => showCustomForm = !showCustomForm} class="px-5 py-2.5 border rounded-2xl text-sm font-medium flex items-center gap-2"><Plus class="w-4 h-4"/>Manual entry</button>
             <button onclick={openFoodSearch} class="px-5 py-2.5 border border-emerald-200 text-emerald-700 hover:bg-emerald-50 rounded-2xl text-sm font-medium flex items-center gap-2"><Search class="w-4 h-4"/>Search real foods (USDA)</button>
-            <button onclick={() => { showMyFoodsModal = true; loadCustomFoods(); }} class="px-5 py-2.5 border border-amber-200 text-amber-700 hover:bg-amber-50 rounded-2xl text-sm font-medium flex items-center gap-2">
+            <button type="button" onclick={openMyFoods} class="px-5 py-2.5 border border-amber-200 text-amber-700 hover:bg-amber-50 rounded-2xl text-sm font-medium flex items-center gap-2">
               My Foods ({customFoods.length})
             </button>
             <div class="text-[10px] text-slate-400 self-center ml-1">Tip: Use "Search real foods" for accurate data from the USDA database</div>
@@ -711,8 +812,8 @@
 
                 <!-- Actions -->
                 <div class="md:col-span-6 flex gap-2 justify-end pt-1">
-                  <button onclick={() => showCustomForm=false} class="px-4 py-2 text-slate-600 hover:text-slate-800">Cancel</button>
-                  <button onclick={logCustomEntry} class="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-medium">Add to log</button>
+                  <button type="button" onclick={closeCustomForm} class="px-4 py-2 text-slate-600 hover:text-slate-800">Cancel</button>
+                  <button type="button" onclick={requestLogCustom} class="px-6 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl font-medium">Add to log</button>
                   <button onclick={saveCurrentAsCustomFood} class="px-4 py-2 border border-amber-300 text-amber-700 hover:bg-amber-50 rounded-xl text-sm">
                     Save as Custom Food
                   </button>
@@ -741,7 +842,7 @@
                     <span>{e.carbs_g.toFixed(1)}c</span>
                     <span>{e.fiber_g.toFixed(1)} fib</span>
                     {#if e.fluid_oz > 0}<span class="text-sky-600">{e.fluid_oz.toFixed(1)} oz</span>{/if}
-                    <button onclick={() => deleteEntry(e.id)} class="opacity-0 group-hover:opacity-100 text-rose-500"><Trash2 class="w-4 h-4"/></button>
+                    <button type="button" onclick={() => requestDeleteEntry(e.id)} class="opacity-0 group-hover:opacity-100 text-rose-500"><Trash2 class="w-4 h-4"/></button>
                   </div>
                 </div>
               {/each}
@@ -882,6 +983,7 @@
               type="number" 
               bind:value={portionMultiplier} 
               step="0.05" 
+              onkeydown={onAmountKeydown}
               class="w-24 border rounded-xl px-3 py-1.5 text-sm font-mono"
             />
           </div>
@@ -892,7 +994,7 @@
 
         <div>
           <div class="text-xs text-slate-500 mb-1">Or type an amount. Leave it at 0 to use the serving above. mL and fl oz use 1 g/mL.</div>
-          <ServingFields bind:amount={usdaAmount} bind:unit={usdaUnit} showDensity={false} />
+          <ServingFields bind:amount={usdaAmount} bind:unit={usdaUnit} showDensity={false} onEnter={logSelectedFood} />
         </div>
 
         {#if previewLoading}
@@ -914,6 +1016,7 @@
       </div>
 
       <button 
+        type="button"
         onclick={logSelectedFood} 
         disabled={logging}
         class="mt-4 w-full py-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-400 text-white rounded-2xl font-medium flex items-center justify-center gap-2"
@@ -925,7 +1028,12 @@
 </Modal>
 
 <!-- My Custom Foods Modal -->
-<Modal bind:open={showMyFoodsModal} onClose={() => showMyFoodsModal = false} title="My Custom Foods">
+<Modal
+  open={myFoodsVisible}
+  keepMounted={myFoodsMounted && !myFoodsVisible}
+  onClose={dismissMyFoods}
+  title="My Custom Foods"
+>
   <div class="space-y-4 max-h-[70vh] overflow-auto">
     {#if customFoods.length === 0}
       <p class="text-slate-500 text-sm">You haven't saved any custom foods yet. Use "Manual entry" and then save it from there.</p>
@@ -953,7 +1061,7 @@
                       class="text-xs px-3 py-1 bg-emerald-600 text-white rounded hover:bg-emerald-700">
                 Log this food
               </button>
-              <button onclick={() => deleteCustomFood(food.id)} class="text-xs px-2 py-1 text-rose-600 hover:bg-rose-50 rounded">Delete</button>
+              <button type="button" onclick={() => requestDeleteCustomFood(food.id)} class="text-xs px-2 py-1 text-rose-600 hover:bg-rose-50 rounded">Delete</button>
             </div>
           </div>
 
@@ -998,11 +1106,11 @@
 
               <div class="flex gap-3 items-end mb-3 flex-wrap">
                 <ServingFields bind:amount={logAmount} bind:unit={logUnit} showDensity={false} />
-                <button onclick={() => confirmLogFromMyFoods(food)} 
+                <button type="button" onclick={() => afterEvent(() => { void confirmLogFromMyFoods(food); })} 
                         class="px-4 py-1.5 bg-emerald-600 text-white text-sm rounded-xl">
                   Log this
                 </button>
-                <button onclick={() => activeLogFoodId = null} class="px-3 py-1.5 text-sm">Cancel</button>
+                <button type="button" onclick={closeFoodLogPanel} class="px-3 py-1.5 text-sm">Cancel</button>
               </div>
 
               <div class="text-xs mb-2">
@@ -1035,7 +1143,7 @@
                       class="text-xs px-3 py-1 bg-amber-600 text-white rounded hover:bg-amber-700">
                 Log with custom quantity + overrides
               </button>
-              <button onclick={() => logFromCustomFood(food, 100, food.basis_unit || 'g')} 
+              <button type="button" onclick={() => afterEvent(() => { void logFromCustomFood(food, 100, food.basis_unit || 'g'); })} 
                       class="text-xs px-3 py-1 bg-emerald-100 text-emerald-700 rounded hover:bg-emerald-200">
                 Quick log 100 {food.basis_unit === 'ml' ? 'mL' : (food.basis_unit || 'g')}
               </button>

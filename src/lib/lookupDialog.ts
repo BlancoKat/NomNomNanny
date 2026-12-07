@@ -39,3 +39,49 @@ export function finishLookupClose(current: LookupDialog, generation: number): Lo
   if (current.phase !== 'hiding' || current.generation !== generation) return current;
   return { phase: 'closed', generation: current.generation };
 }
+
+/** Whether an amount log is already claimed. The dialog stays open until the save finishes. */
+export type AmountLog = {
+  dialog: LookupDialog;
+  pending: boolean;
+};
+
+export function idleAmountLog(dialog: LookupDialog = closedLookupDialog()): AmountLog {
+  return { dialog, pending: false };
+}
+
+/** Opening the search drops a log that was still claimed. */
+export function openAmountLog(current: AmountLog): AmountLog {
+  return { dialog: openLookupDialog(current.dialog), pending: false };
+}
+
+/**
+ * Log button or Enter. A second call while one log is claimed does not save again.
+ * The dialog is not closed here: the click must not remove the button.
+ */
+export function requestAmountLog(current: AmountLog): { state: AmountLog; accepted: boolean } {
+  if (current.pending || current.dialog.phase !== 'open') {
+    return { state: current, accepted: false };
+  }
+  return { state: { dialog: current.dialog, pending: true }, accepted: true };
+}
+
+/** Enter in the amount form logs. Any other key does not. */
+export function requestAmountLogFromKey(
+  current: AmountLog,
+  key: string,
+): { state: AmountLog; accepted: boolean } {
+  if (key !== 'Enter') return { state: current, accepted: false };
+  return requestAmountLog(current);
+}
+
+/**
+ * The save finished. Hide the form the same way × does.
+ * `hiding` is not an unmount; that stays on a later turn.
+ */
+export function completeAmountLog(current: AmountLog): AmountLog {
+  if (!current.pending) return current;
+  const close = requestLookupClose(current.dialog);
+  if (!close.accepted) return { dialog: current.dialog, pending: false };
+  return { dialog: close.dialog, pending: false };
+}
