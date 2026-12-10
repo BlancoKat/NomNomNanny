@@ -121,7 +121,7 @@ Pushes to `main` publish those installers to GitHub Releases under the `v<versio
 
 ## Custom Foods
 
-You can save homemade recipes or frequently eaten items as "My Foods". These are stored with nutrients per 100g so you can log any quantity and have the app calculate the values for you. You can also override nutrients on a per-entry basis.
+You can save homemade recipes or frequently eaten items as "My Foods". These are stored with nutrients per 100g so you can log any quantity and have the app calculate the values for you. You can also override nutrients on a per-entry basis. The list has a search box: type part of a name to filter, and clear it to see every saved food again.
 
 ## Tech
 

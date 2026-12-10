@@ -9,6 +9,7 @@
   import { localDateString, rollDisplayedDay } from '$lib/localDate';
   import { openHistoryDay, selectToday } from '$lib/historyDay';
   import { afterEvent } from '$lib/afterEvent';
+  import { filterFoodsByName } from '$lib/myFoodsSearch';
   import { createLatestRequest } from '$lib/latestRequest';
   import {
     closedLookupDialog,
@@ -20,17 +21,39 @@
     type AmountLog,
   } from '$lib/lookupDialog';
 
-  /** Grow a textarea to its text so a long food name stays visible. */
-  function fitFoodName(node: HTMLTextAreaElement) {
+  /**
+   * Grow a textarea to its text so a long food name stays visible.
+   * `overflow: hidden` makes `height: auto` report only the rows already
+   * on screen, so the measurement starts from a collapsed box. The saved
+   * name is applied after this action runs, and a narrower window wraps
+   * the same name onto more lines, so both of those fit again.
+   */
+  function fitFoodName(node: HTMLTextAreaElement, _name: string) {
+    let width = -1;
+    let fitting = false;
     const fit = () => {
-      node.style.height = 'auto';
+      if (fitting) return;
+      fitting = true;
+      node.style.height = '0px';
       node.style.height = `${node.scrollHeight}px`;
+      width = node.clientWidth;
+      fitting = false;
     };
-    fit();
+    const fitIfWidthChanged = () => {
+      if (node.clientWidth === width) return;
+      fit();
+    };
     node.addEventListener('input', fit);
+    const observer = new ResizeObserver(fitIfWidthChanged);
+    observer.observe(node);
+    queueMicrotask(fit);
     return {
+      update() {
+        queueMicrotask(fit);
+      },
       destroy() {
         node.removeEventListener('input', fit);
+        observer.disconnect();
       },
     };
   }
@@ -80,6 +103,13 @@
   let customFoods = $state<CustomFood[]>([]);
   let myFoodsVisible = $state(false);
   let myFoodsMounted = $state(false);
+  let myFoodsQuery = $state('');
+  /** Name field that is focused, so a rename cannot filter that row away mid-edit. */
+  let editingFoodId = $state<number | null>(null);
+
+  const visibleCustomFoods = $derived(
+    filterFoodsByName(customFoods, myFoodsQuery, editingFoodId === null ? [] : [editingFoodId]),
+  );
 
   // Logging from My Foods (amount, unit, optional nutrient override)
   let activeLogFoodId = $state<number | null>(null);
@@ -635,10 +665,56 @@
     afterEvent(() => { activeTab = 'goals'; });
   }
 
+  function focusMyFoodsSearch() {
+    if (!myFoodsVisible) return;
+    const search = document.getElementById('my-foods-search');
+    if (!search) return;
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      active !== document.body &&
+      active.id !== 'my-foods-open'
+    ) {
+      return;
+    }
+    search.focus();
+  }
+
   function openMyFoods() {
+    myFoodsQuery = '';
+    editingFoodId = null;
     myFoodsVisible = true;
     myFoodsMounted = true;
-    afterEvent(() => { void loadCustomFoods(); });
+    afterEvent(() => {
+      void loadCustomFoods().finally(focusMyFoodsSearch);
+      focusMyFoodsSearch();
+    });
+  }
+
+  function clearMyFoodsSearch() {
+    afterEvent(() => {
+      myFoodsQuery = '';
+      document.getElementById('my-foods-search')?.focus();
+    });
+  }
+
+  function onMyFoodsSearchKeydown(e: KeyboardEvent) {
+    if (e.key !== 'Escape' || myFoodsQuery.length === 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    myFoodsQuery = '';
+  }
+
+  function onFoodNameFocus(id: number) {
+    editingFoodId = id;
+  }
+
+  function onFoodNameBlur(food: CustomFood) {
+    const id = food.id;
+    void updateCustomFood(food);
+    afterEvent(() => {
+      if (editingFoodId === id) editingFoodId = null;
+    });
   }
 
   function dismissMyFoods() {
@@ -646,6 +722,10 @@
     myFoodsVisible = false;
     afterEvent(() => {
       if (myFoodsVisible) return;
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && active.closest('[aria-hidden="true"]')) {
+        document.getElementById('my-foods-open')?.focus();
+      }
       myFoodsMounted = false;
     });
   }
@@ -764,7 +844,7 @@
 
             <button onclick={() => showCustomForm = !showCustomForm} class="px-5 py-2.5 border rounded-2xl text-sm font-medium flex items-center gap-2"><Plus class="w-4 h-4"/>Manual entry</button>
             <button onclick={openFoodSearch} class="px-5 py-2.5 border border-emerald-200 text-emerald-700 hover:bg-emerald-50 rounded-2xl text-sm font-medium flex items-center gap-2"><Search class="w-4 h-4"/>Search real foods (USDA)</button>
-            <button type="button" onclick={openMyFoods} class="px-5 py-2.5 border border-amber-200 text-amber-700 hover:bg-amber-50 rounded-2xl text-sm font-medium flex items-center gap-2">
+            <button type="button" id="my-foods-open" onclick={openMyFoods} class="px-5 py-2.5 border border-amber-200 text-amber-700 hover:bg-amber-50 rounded-2xl text-sm font-medium flex items-center gap-2">
               My Foods ({customFoods.length})
             </button>
             <div class="text-[10px] text-slate-400 self-center ml-1">Tip: Use "Search real foods" for accurate data from the USDA database</div>
@@ -1034,19 +1114,54 @@
   onClose={dismissMyFoods}
   title="My Custom Foods"
 >
-  <div class="space-y-4 max-h-[70vh] overflow-auto">
+  <div class="flex flex-col gap-4 max-h-[70vh] overflow-hidden">
+    {#if customFoods.length > 0}
+      <div class="shrink-0">
+        <label for="my-foods-search" class="sr-only">Search My Foods</label>
+        <div class="relative">
+          <Search class="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+          <input
+            id="my-foods-search"
+            type="text"
+            bind:value={myFoodsQuery}
+            onkeydown={onMyFoodsSearchKeydown}
+            placeholder="Search your foods"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            class="w-full border rounded-2xl pl-10 pr-10 py-2.5 text-sm"
+          />
+          <button
+            type="button"
+            aria-label="Clear search"
+            tabindex={myFoodsQuery.length === 0 ? -1 : 0}
+            aria-hidden={myFoodsQuery.length === 0}
+            onclick={clearMyFoodsSearch}
+            class="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+            class:invisible={myFoodsQuery.length === 0}
+            class:pointer-events-none={myFoodsQuery.length === 0}
+          >
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    {/if}
+    <div id="my-foods-list" class="space-y-4 overflow-auto min-h-0 flex-1">
     {#if customFoods.length === 0}
       <p class="text-slate-500 text-sm">You haven't saved any custom foods yet. Use "Manual entry" and then save it from there.</p>
+    {:else if visibleCustomFoods.length === 0}
+      <p class="text-slate-500 text-sm break-words" role="status">No foods match</p>
     {:else}
-      {#each customFoods as food (food.id)}
-        <div class="border rounded-2xl p-3">
+      {#each visibleCustomFoods as food (food.id)}
+        <div class="border rounded-2xl p-3 min-w-0">
           <textarea
-            use:fitFoodName
+            use:fitFoodName={food.name}
             bind:value={food.name}
             rows="2"
             aria-label="Food name"
             class="w-full font-medium border border-slate-200 focus:border-emerald-400 rounded-xl px-3 py-2 mb-2 resize-none overflow-hidden break-words leading-snug min-h-16"
-            onblur={() => updateCustomFood(food)}
+            onfocus={() => onFoodNameFocus(food.id)}
+            onblur={() => onFoodNameBlur(food)}
           ></textarea>
           <div class="flex justify-between items-start gap-3 mb-2">
             <div class="text-[10px] text-slate-400 min-w-0 break-words">
@@ -1161,5 +1276,6 @@
       </button>
     </div>
 
+    </div>
   </div>
 </Modal>
